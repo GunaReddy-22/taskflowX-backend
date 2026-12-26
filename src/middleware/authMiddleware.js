@@ -1,22 +1,33 @@
 const jwt = require("jsonwebtoken");
 
-const authmiddleware = (req,res,next) =>{
-    const authHeader = req.headers.authorization;
+const ACCESS_SECRET = process.env.ACCESS_SECRET || "dev_access_secret_change_me";
 
-    if(!authHeader) {
-        return res.status(401).json({error: "no token"});
-    };
+const authMiddleware = (req, res, next) => {
+  const authHeader = req.headers.authorization;
 
-    const token = authHeader.split(" ")[1];
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "No token provided" });
+  }
 
-    try{
-        const decoded = jwt.verify(token,"access_secret");
-        req.user = decoded;
-        next();
-    } catch{
-        res.status(401).json({error: "invaild token"});
-    }
+  const token = authHeader.split(" ")[1];
+
+  try {
+    const decoded = jwt.verify(token, ACCESS_SECRET);
+    req.user = decoded;
+    next();
+  } catch {
+    return res.status(401).json({ error: "Invalid token" });
+  }
 };
 
-module.exports = authmiddleware;
+const requireRole = (...roles) => {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({ error: "Forbidden: insufficient permissions" });
+    }
+    next();
+  };
+};
 
+module.exports = authMiddleware;
+module.exports.requireRole = requireRole;

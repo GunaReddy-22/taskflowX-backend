@@ -1,35 +1,29 @@
-const IORedis = require("ioredis");
+const { createRedisConnection } = require("../config/queue");
 
-const redis = new IORedis({
-    host: "redis",
-    port:6379
-});
+const redis = createRedisConnection();
 
-const rateLimiter = async(req,res,next) => {
-    try {
-        const userId = req.user.id;
+const rateLimiter = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const key = `rate:${userId}`;
 
-        const key = `rate:${userId}`;
+    const count = await redis.incr(key);
 
-        const count = await redis.incr(key);
-
-        if(count ===1) {
-            await redis.expire(key,60);
-          }
-        if(count > 5) {
-            return res.status(500).json({
-                error: "Too many requests. Try again later",
-            });
-        }
-
-        next();
-    } catch(err) {
-        console.error("rate limiter error:",err);
-        next();
+    if (count === 1) {
+      await redis.expire(key, 60);
     }
+
+    if (count > 5) {
+      return res.status(429).json({
+        error: "Too many requests. Please try again in a minute.",
+      });
+    }
+
+    next();
+  } catch (err) {
+    console.error("Rate limiter error:", err.message);
+    next();
+  }
 };
 
-
 module.exports = rateLimiter;
-
-

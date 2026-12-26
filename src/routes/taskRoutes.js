@@ -9,11 +9,11 @@ const {
 } = require("../controllers/taskController");
 
 const authMiddleware = require("../middleware/authMiddleware");
+const { requireRole } = authMiddleware;
 const rateLimiter = require("../middleware/rateLimiter");
 const upload = require("../config/upload");
 const taskModel = require("../models/taskModel");
 
-// ✅ CREATE TASK WITH FILE
 router.post(
   "/",
   authMiddleware,
@@ -22,57 +22,90 @@ router.post(
   createTask
 );
 
-// ✅ GET TASKS
 router.get("/", authMiddleware, getTasks);
 
-// ✅ GET BY ID
 router.get("/:id", authMiddleware, getTaskById);
 
-// ✅ UPDATE TASK
-router.put("/:id", authMiddleware, updateTask);
+router.put("/:id", authMiddleware, requireRole("worker", "admin"), updateTask);
 
-// ✅ ASSIGN TASK
-router.post("/assign", authMiddleware, async (req, res) => {
-  const { taskId, workerId } = req.body;
+router.post(
+  "/assign",
+  authMiddleware,
+  requireRole("admin"),
+  async (req, res) => {
+    try {
+      const { taskId, workerId } = req.body;
 
-  await taskModel.updateTask(taskId, {
-    worker_id: workerId,
-    status: "assigned",
-  });
+      if (!taskId || !workerId) {
+        return res
+          .status(400)
+          .json({ error: "taskId and workerId are required" });
+      }
 
-  req.app.get("io").emit("task_update", {
-    taskId,
-    worker_id: workerId,
-    status: "assigned",
-  });
+      const updated = await taskModel.updateTask(taskId, {
+        worker_id: workerId,
+        status: "assigned",
+      });
 
-  res.json({ message: "Task assigned" });
-});
+      if (!updated) {
+        return res.status(404).json({ error: "Task not found" });
+      }
 
-// ✅ UPLOAD RESULT
+      req.app.get("io")?.emit("task_update", {
+        ...updated,
+        taskId: updated.id,
+      });
+
+      return res.json({ message: "Task assigned", task: updated });
+    } catch (err) {
+      console.error("Assign task error:", err.message);
+      return res.status(500).json({ error: "Failed to assign task" });
+    }
+  }
+);
+
 router.post(
   "/upload-result/:id",
   authMiddleware,
+  requireRole("worker", "admin"),
   upload.single("file"),
   async (req, res) => {
-    const { id } = req.params;
+    try {
+      const { id } = req.params;
 
-    const resultUrl = req.file.path;
+      if (!req.file) {
+        return res.status(400).json({ error: "Result file is required" });
+      }
 
-    const updated = await taskModel.updateTask(id, {
-      status: "completed",
-      result: "done",
-      result_url: resultUrl,
-      progress:100,
-    });
+      const existing = await taskModel.getTaskById(id);
+      if (!existing) {
+        return res.status(404).json({ error: "Task not found" });
+      }
 
-    global.io.emit("task_update", {
-      taskId: id,
-      status: "completed",
-      result_url: resultUrl,
-    });
+      if (req.user.role !== "admin" && existing.worker_id !== req.user.id) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
 
-    res.json(updated);
+      const resultUrl = req.file.path;
+
+      const updated = await taskModel.updateTask(id, {
+        status: "completed",
+        result: "done",
+        result_url: resultUrl,
+        progress: 100,
+        completed_at: new Date(),
+      });
+
+      req.app.get("io")?.emit("task_update", {
+        ...updated,
+        taskId: updated.id,
+      });
+
+      return res.json(updated);
+    } catch (err) {
+      console.error("Upload result error:", err.message);
+      return res.status(500).json({ error: "Failed to upload result" });
+    }
   }
 );
 
